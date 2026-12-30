@@ -2,7 +2,7 @@
 
 A Tiến Lên (Thirteen) card game for your phone.
 
-**Play:** https://yuliqmadiq.github.io/chop/
+**Play:** https://yuliqmadiq.github.io/CHOP/
 
 - Single player against Easy, Medium or Hard computer players, with 2–4 players at the table
 - Tournament cups, a money system with stakes up to $1,000,000, and saves on your device
