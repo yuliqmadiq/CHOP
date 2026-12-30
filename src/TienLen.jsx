@@ -929,13 +929,15 @@ function mqttConnect(url, opts) {
     cl.once("error", (e) => { clearTimeout(t); cl.end(true); reject(e); });
   });
 }
-// A presence-only "room" on MQTT: each player keeps one retained message with their state;
-// a last-will message clears it if their phone drops off.
+// A presence-only "room" on MQTT. Each phone connects to EVERY public broker it can reach
+// and keeps one retained message with its state on each, so two phones always meet on any
+// broker they share, even if one of them can't reach the first broker in the list.
+// A last-will message clears a phone's state if it drops off.
 async function mqttRoom(name) {
   const me = Math.random().toString(36).slice(2, 12);
   const base = MQTT_ROOT + name + "/";
-  let mine = {}, left = false, pend = false;
-  const others = new Map(), subs = new Set();
+  let mine = {}, sq = 0, left = false, pend = false;
+  const others = new Map(), subs = new Set(), clients = [];
   const snap = () => [
     { peer: me, presence: { ...mine }, isMe: true, sameTab: true, kind: "viewer", guest: false, by: null, updatedAt: Date.now() },
     ...[...others.entries()].map(([peer, o]) => ({ peer, presence: o.presence, isMe: false, sameTab: false, kind: "viewer", guest: false, by: null, updatedAt: o.seen })),
@@ -945,30 +947,45 @@ async function mqttRoom(name) {
     pend = true;
     setTimeout(() => { pend = false; const p = snap(); subs.forEach((f) => { try { f({ peers: p, joined: [], left: [], updated: [] }); } catch (e) { /* listener error */ } }); }, 10);
   };
-  const opts = { clientId: "chop_" + me, clean: true, keepalive: 20, reconnectPeriod: 2000, connectTimeout: 7000, will: { topic: base + me, payload: "", retain: true, qos: 0 } };
-  let cl = null;
-  for (const url of (window.CHOP_BROKERS || MQTT_BROKERS)) {
-    try { cl = await mqttConnect(url, opts); break; } catch (e) { /* try the next broker */ }
-  }
-  if (!cl) throw { code: "upstream_error" };
-  const pub = () => { if (!left) cl.publish(base + me, JSON.stringify({ p: mine, ts: Date.now() }), { retain: true, qos: 0 }); };
-  cl.on("message", (topic, buf) => {
+  const payload = () => JSON.stringify({ p: mine, sq, ts: Date.now() });
+  const pubOn = (cl) => { if (!left && cl.connected) cl.publish(base + me, payload(), { retain: true, qos: 0 }); };
+  const pubAll = () => clients.forEach(pubOn);
+  const onMsg = (bi) => (topic, buf) => {
     const peer = topic.slice(base.length);
     if (peer === me || !peer || peer.includes("/")) return;
     const txt = buf.toString();
-    if (!txt) { if (others.delete(peer)) notify(); return; }
-    try {
-      const m = JSON.parse(txt);
-      if (!m || typeof m.p !== "object" || Math.abs(Date.now() - (+m.ts || 0)) > 120000) return; // stale leftovers
-      others.set(peer, { presence: m.p, seen: Date.now() });
-      notify();
-    } catch (e) { /* ignore junk */ }
+    const o = others.get(peer);
+    if (!txt) { // that phone left this broker
+      if (o) { o.on.delete(bi); if (!o.on.size) { others.delete(peer); notify(); } }
+      return;
+    }
+    let m;
+    try { m = JSON.parse(txt); } catch (e) { return; }
+    if (!m || typeof m.p !== "object" || !m.p) return;
+    if (Math.abs(Date.now() - (+m.ts || 0)) > 3600000) return; // ancient leftovers
+    const s = +m.sq || 0;
+    if (!o) { others.set(peer, { presence: m.p, sq: s, seen: Date.now(), on: new Set([bi]) }); notify(); return; }
+    o.seen = Date.now(); o.on.add(bi);
+    if (s > o.sq) { o.sq = s; o.presence = m.p; notify(); } // ignore older copies arriving via a slower broker
+  };
+  const urls = window.CHOP_BROKERS || MQTT_BROKERS;
+  const opts = { clientId: "chop_" + me, clean: true, keepalive: 20, reconnectPeriod: 3000, connectTimeout: 8000, will: { topic: base + me, payload: "", retain: true, qos: 0 } };
+  let firstDone;
+  const first = new Promise((r) => (firstDone = r));
+  let pending = urls.length;
+  urls.forEach((url, bi) => {
+    mqttConnect(url, { ...opts, clientId: "chop_" + me + "_" + bi }).then((cl) => {
+      if (left) { cl.end(true); return; }
+      clients.push(cl);
+      cl.on("message", onMsg(bi));
+      cl.on("connect", () => { cl.subscribe(base + "+"); pubOn(cl); }); // after a reconnect
+      cl.subscribe(base + "+", { qos: 0 }, () => { pubOn(cl); firstDone(true); });
+    }).catch(() => { if (--pending === 0) firstDone(false); });
   });
-  cl.on("connect", () => { cl.subscribe(base + "+"); pub(); }); // after a reconnect
-  await new Promise((r) => cl.subscribe(base + "+", { qos: 0 }, () => r()));
-  // heartbeat + sweep players whose phones went quiet
+  if (!(await first)) throw { code: "upstream_error" };
+  // heartbeat + sweep phones that went quiet
   const hb = setInterval(() => {
-    pub();
+    pubAll();
     const now = Date.now();
     let gone = false;
     for (const [k, o] of others) if (now - o.seen > 35000) { others.delete(k); gone = true; }
@@ -979,17 +996,16 @@ async function mqttRoom(name) {
     presence: async (patch) => {
       if (left) throw { code: "invalid_argument" };
       for (const k in patch) { if (patch[k] === null) delete mine[k]; else mine[k] = patch[k]; }
-      mine = { ...mine };
-      pub(); notify();
+      mine = { ...mine }; sq++;
+      pubAll(); notify();
     },
     peers: snap,
     onPeers: (f) => { subs.add(f); setTimeout(() => { if (!left) f({ peers: snap(), joined: snap(), left: [], updated: [] }); }, 1); return () => subs.delete(f); },
-    emit: async () => {}, on: () => () => {}, connected: () => cl.connected, onConnection: () => () => {},
+    emit: async () => {}, on: () => () => {}, connected: () => clients.some((c) => c.connected), onConnection: () => () => {},
     leave: async () => {
       if (left) return;
       left = true; clearInterval(hb);
-      cl.publish(base + me, "", { retain: true, qos: 0 }, () => cl.end());
-      setTimeout(() => cl.end(true), 1500);
+      for (const cl of clients) { cl.publish(base + me, "", { retain: true, qos: 0 }, () => cl.end()); setTimeout(() => cl.end(true), 1500); }
     },
   };
 }
@@ -1964,7 +1980,7 @@ export default function TienLen() {
     N.room = R;
     guestPresence(N);
     N.unsub = R.onPeers((ch) => live.current.onGuestPeers(N, ch.peers));
-    N.findT = setTimeout(() => { if (netRef.current === N && !N.hostSeen) failNet(N, `No table found with code ${code}. Check the code with your host.`); }, 10000);
+    N.findT = setTimeout(() => { if (netRef.current === N && !N.hostSeen) failNet(N, `No table found with code ${code}. Check the code with your host, and make sure everyone opened the same link.`); }, 16000);
   }
   function onGuestPeers(N, peers) {
     if (netRef.current !== N) return;
