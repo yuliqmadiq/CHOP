@@ -4,7 +4,7 @@ A Tiến Lên (Thirteen) card game for your phone.
 
 **Play:** https://yuliqmadiq.github.io/CHOP/
 
-- Single player against Easy, Medium or Hard computer players, with 2–4 players at the table
+- Single player against Easy, Medium, Hard or Extra Hard computer players, with 2–4 players at the table
 - Tournament cups, a money system with stakes up to $1,000,000, and saves on your device
 - Pass-and-play on one phone, or **online**: one phone hosts and gets a 4-digit code, and friends join from their own phones with no account needed
 - Game modes: Classic, Sudden Death, Chop Frenzy, Quick Deal, plus an optional shot clock

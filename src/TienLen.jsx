@@ -32,6 +32,8 @@ const DIFFS = {
   easy: { label: "Easy", mult: 1, color: "var(--easy)" },
   medium: { label: "Medium", mult: 1.5, color: "var(--med)" },
   hard: { label: "Hard", mult: 2, color: "var(--hard)" },
+  // Extra Hard bots think ahead like the Hint button: hundreds of simulated futures per move (fair play: they never see your cards)
+  extreme: { label: "Extra Hard", mult: 3, color: "#c084fc" },
 };
 const STAKES = [25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 25000, 50000, 100000, 250000, 500000, 1000000];
 // Game modes (available in Single Player, Pass & Play and Online)
@@ -53,7 +55,7 @@ const CUPS = [
   { id: "silver", name: "Silver Masters", icon: "III", entry: 1000, prize: 6000, games: 5, diff: "medium", color: "#d7dde4" },
   { id: "gold", name: "Gold Grand Prix", icon: "IV", entry: 3000, prize: 20000, games: 7, diff: "hard", color: "#e9c45a" },
   { id: "diamond", name: "Diamond Royale", icon: "V", entry: 10000, prize: 80000, games: 9, diff: "hard", color: "#bfe9f2" },
-  { id: "obsidian", name: "Obsidian Crown", icon: "VI", entry: 50000, prize: 450000, games: 9, diff: "hard", color: "#c9a2ff" },
+  { id: "obsidian", name: "Obsidian Crown", icon: "VI", entry: 50000, prize: 450000, games: 9, diff: "extreme", color: "#c9a2ff" },
 ];
 const POINTS = [5, 3, 1, 0];
 const TIERS = [
@@ -1074,7 +1076,7 @@ const DEFAULT_SAVE = () => ({
   money: 1000,
   stats: {
     played: 0, wins: 0, streak: 0, bestStreak: 0, totalWon: 0, totalLost: 0, biggestWin: 0, chops: 0,
-    byDiff: { easy: { p: 0, w: 0 }, medium: { p: 0, w: 0 }, hard: { p: 0, w: 0 } },
+    byDiff: { easy: { p: 0, w: 0 }, medium: { p: 0, w: 0 }, hard: { p: 0, w: 0 }, extreme: { p: 0, w: 0 } },
     cupsPlayed: 0, cupsWon: 0, bailouts: 0,
   },
   trophies: {},
@@ -1648,14 +1650,29 @@ export default function TienLen() {
     if (p.human) return;
     const base = S.speed === "fast" ? 450 : S.speed === "slow" ? 1400 : 850;
     const delay = humanDone ? 260 : base + Math.random() * 300;
+    let cancelled = false;
+    const finish = (g, mv) => {
+      if (!mv && !g.current) mv = [g.players[g.turn].hand[0]];
+      handleMove(g.turn, mv);
+    };
     const t = setTimeout(() => {
       const g = gameRef.current;
       if (!g || g.over || g.turn !== game.turn) return;
-      let mv = aiChoose(g, g.turn, g.players[g.turn].diff);
-      if (!mv && !g.current) mv = [g.players[g.turn].hand[0]];
-      handleMove(g.turn, mv);
-    }, delay);
-    return () => clearTimeout(t);
+      if (g.players[g.turn].diff !== "extreme") return finish(g, aiChoose(g, g.turn, g.players[g.turn].diff));
+      // Extra Hard: look-ahead search, run in small slices so the table stays smooth
+      const srch = createSearch(g, g.turn);
+      const key = g.moveNo, t0 = Date.now(), budget = humanDone ? 180 : 750;
+      const step = () => {
+        if (cancelled) return;
+        const now = gameRef.current;
+        if (!now || now.over || now.moveNo !== key) return;
+        srch.run(40);
+        if (srch.done() || Date.now() - t0 >= budget) finish(now, srch.best().cards);
+        else setTimeout(step, 0);
+      };
+      step();
+    }, p.diff === "extreme" ? Math.max(120, delay - 700) : delay);
+    return () => { cancelled = true; clearTimeout(t); };
   }, [game, screen, modal, isGuest]);
 
   // ---- shot clock: run out of time and you pass (or lead your lowest card) ----
@@ -2608,8 +2625,10 @@ export default function TienLen() {
           <h3>Instant wins</h3>
           <p>Dealt four 2s, a Dragon (one of every rank 3 → A), or six pairs? You win immediately!</p>
           <h3>Money</h3>
-          <p>You start with $1,000. In single player, choose a stake: 1st place wins stake × (players − 1) × difficulty multiplier (Easy ×1, Medium ×1.5, Hard ×2). Last place loses the stake. Land a chop for a bonus. Daily login bonus: $200.</p>
+          <p>You start with $1,000. In single player, choose a stake: 1st place wins stake × (players − 1) × difficulty multiplier (Easy ×1, Medium ×1.5, Hard ×2, Extra Hard ×3). Last place loses the stake. Land a chop for a bonus. Daily login bonus: $200.</p>
           <p>Bigger stakes unlock as your bankroll grows (all the way to $1,000,000), or type a custom bet — or go ALL IN. Win a hand and you can <b>Let It Ride</b> to double your stake on the next one.</p>
+          <h3>Extra Hard bots</h3>
+          <p>Extra Hard bots think like the Hint button: before every move they play out hundreds of possible futures and pick the move that wins most often. They play fair and never see your cards. Payouts are ×3.</p>
           <h3>Game modes</h3>
           <p><b>Classic</b> — the standard game. <b>Sudden Death</b> — the first player out wins; everyone else loses. <b>Chop Frenzy</b> — three of a kind counts as a chop too (the lowest chop), and chop bonuses are doubled. <b>Quick Deal</b> — 8 cards each for fast, swingy games. Add a <b>shot clock</b> (20s or 10s): run out of time and you pass — or lead your lowest card.</p>
           <h3>Play online</h3>
