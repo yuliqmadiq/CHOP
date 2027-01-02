@@ -9,7 +9,7 @@ A Tiến Lên (Thirteen) card game for your phone.
 - Other Games: Roulette, Blackjack, Lucky Slots, Higher or Lower and Baccarat, each unlocked by your bankroll
 - Works as a phone app: open the link, then use Share → Add to Home Screen (iPhone) or Install app (Android) for a full-screen icon that also opens offline
 - Pass-and-play on one phone, or **online**: one phone hosts and gets a 4-digit code, and friends join from their own phones with no account needed
-- Game modes: Classic, Sudden Death, Chop Frenzy, Quick Deal, plus an optional shot clock
+- Game modes: Classic, Sudden Death, Chop Frenzy, Quick Deal, Pure Play, No Mercy, Card Count and Open Hands, plus an optional shot clock
 - A look-ahead Hint button and seven table styles
 
 Online play links phones through a free public MQTT broker over secure WebSockets. Each player's hand is end-to-end encrypted to their own phone.

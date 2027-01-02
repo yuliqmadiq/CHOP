@@ -42,8 +42,22 @@ const VARIANTS = {
   sudden: { name: "Sudden Death", icon: "☠", desc: "First player out wins — everyone else loses" },
   frenzy: { name: "Chop Frenzy", icon: "✦", desc: "Triples are chops too · chop bonus ×2" },
   quick: { name: "Quick Deal", icon: "⚡", desc: "Only 8 cards each — fast & swingy" },
+  pure: { name: "Pure Play", icon: "◇", desc: "No chops at all — 2s rule the table" },
+  nomercy: { name: "No Mercy", icon: "⚔", desc: "You can't pass if you can beat it" },
+  count: { name: "Card Count", icon: "✚", desc: "Ends at first out · pay per card left, 2s cost triple" },
+  open: { name: "Open Hands", icon: "◉", desc: "Every hand is face up — pure skill" },
 };
-const VARIANT_ORDER = ["classic", "sudden", "frenzy", "quick"];
+const VARIANT_ORDER = ["classic", "sudden", "frenzy", "quick", "pure", "nomercy", "count", "open"];
+// modes where the game stops as soon as someone goes out
+const firstOutEnds = (v) => v === "sudden" || v === "count";
+// Card Count: each loser pays for every card left (a 2 counts as three), up to 1.5× the stake; the winner collects
+const countUnits = (hand) => hand.length + 2 * hand.filter((c) => rankOf(c) === 12).length;
+function countNets(players, stake, diff) {
+  // forfeiting pays the maximum
+  const pay = players.map((q) => (q.place === 1 ? 0 : Math.round(stake * (q.forfeit ? 1.5 : Math.min(1.5, countUnits(q.hand) / 10)))));
+  const pot = pay.reduce((a, x) => a + x, 0);
+  return players.map((q, i) => (q.place === 1 ? Math.round(pot * DIFFS[diff].mult) : -pay[i]));
+}
 const CLOCKS = [0, 20, 10];
 const clockName = (c) => (c ? `${c}s shot clock` : "No clock");
 const DEFAULT_RULES = { variant: "classic", clock: 0 };
@@ -73,7 +87,7 @@ const FRIEND_AVATARS = ["😎", "🤠", "🥳", "🤓"];
 function netForPlace(place, n, stake, diff, variant) {
   const win = Math.round(stake * (n - 1) * DIFFS[diff].mult);
   if (place === 1) return win;
-  if (variant === "sudden") return -stake; // winner takes all
+  if (firstOutEnds(variant)) return -stake; // winner takes all (Card Count settles per card, see countNets)
   if (place === n) return -stake;
   if (n === 4 && place === 2) return Math.round(stake * 0.5);
   if (n === 4 && place === 3) return -Math.round(stake * 0.5);
@@ -251,7 +265,7 @@ const THEMES = {
 --wm:rgba(29,27,22,.12);--st-sh:none;--hw:rgba(29,27,22,.04);--notice:#6f6858;
 --ov:rgba(240,235,224,.86);--modal:#fbf8f0;--modal-sh:0 0 0 4px #fbf8f0,0 0 0 5px rgba(29,27,22,.25),0 24px 50px rgba(29,27,22,.2);--ho:linear-gradient(180deg,rgba(240,235,224,.6),rgba(244,239,228,.98) 25%);
 --badge:#b3261e;--badge-ink:#fff;--me-bg:#b3261e;--me-ink:#fff;--me-line:#b3261e;--easy:#2f6b3a;--med:#8a6a00;--hard:#a3242b;--deco-o:.04;--mi-line:rgba(29,27,22,.5)`,
-    extra: `.t-paper .tl-app{box-shadow:0 0 60px rgba(0,0,0,.25)}.t-paper .cupname{color:#1d1b16!important}.t-paper .seat.active .av,.t-paper .av.on{border-color:#b3261e}.t-paper .cnt{color:#1d1b16}.t-paper .lbl{color:#b3261e}.t-paper .chip.on{color:#1d1b16}.t-paper .menu-btn .mi{background:transparent}.t-paper .tprev.on{border-color:#1d1b16}`,
+    extra: `.t-paper .notice,.t-paper .status{background:rgba(255,255,255,.75)}.t-paper .tl-app{box-shadow:0 0 60px rgba(0,0,0,.25)}.t-paper .cupname{color:#1d1b16!important}.t-paper .seat.active .av,.t-paper .av.on{border-color:#b3261e}.t-paper .cnt{color:#1d1b16}.t-paper .lbl{color:#b3261e}.t-paper .chip.on{color:#1d1b16}.t-paper .menu-btn .mi{background:transparent}.t-paper .tprev.on{border-color:#1d1b16}`,
   },
   saloon: {
     id: "saloon", name: "Wild West Saloon", desc: "Dark timber, brass & worn green baize",
@@ -380,7 +394,7 @@ export function classify(cards) {
 let RULES = DEFAULT_RULES;
 const useRules = (st) => { RULES = (st && st.rules) || DEFAULT_RULES; };
 // Chop Frenzy: triples are chops too (the lowest kind of chop)
-const isBombC = (c) => !!c && (c.type === "quad" || c.type === "dseq" || (c.type === "triple" && RULES.variant === "frenzy"));
+const isBombC = (c) => !!c && RULES.variant !== "pure" && (c.type === "quad" || c.type === "dseq" || (c.type === "triple" && RULES.variant === "frenzy"));
 const bombRank = (c) => (c.type === "triple" ? 0 : c.type === "quad" ? 2 : c.len === 3 ? 1 : c.len);
 export function beats(p, c) {
   if (!p) return false;
@@ -509,7 +523,23 @@ export function decompose(hand) {
 }
 
 /* ---------------------------- AI: choose ----------------------------- */
+// No Mercy: when passing isn't allowed, play the cheapest thing that beats the table
+export function mustPlay(st, p) {
+  useRules(st);
+  if (RULES.variant !== "nomercy" || !st.current) return false;
+  return generatePlays(st.players[p].hand).some((c) => beats(c, st.current.combo));
+}
+function cheapestBeat(st, p) {
+  const cur = st.current.combo;
+  const cs = generatePlays(st.players[p].hand).filter((c) => beats(c, cur));
+  cs.sort((a, b) => (isBombC(a) - isBombC(b)) || (a.cards.length - b.cards.length) || (a.top - b.top));
+  return cs[0] ? cs[0].cards : null;
+}
 export function aiChoose(st, p, diff, opts = {}) {
+  const mv = aiChooseBase(st, p, diff, opts);
+  return mv || !mustPlay(st, p) ? mv : cheapestBeat(st, p);
+}
+function aiChooseBase(st, p, diff, opts = {}) {
   useRules(st);
   const hand = st.players[p].hand;
   const cur = st.current ? st.current.combo : null;
@@ -566,6 +596,7 @@ export function aiChoose(st, p, diff, opts = {}) {
 /* --------------------- Hint: chop-aware advisor --------------------- */
 // Finds the chops in a hand (quads first, then the longest runs of pairs).
 function findBombs(hand) {
+  if (RULES.variant === "pure") return [];
   const quads = bucket(hand).filter((b) => b.length === 4).map((b) => classify(b));
   const rest = hand.filter((c) => !quads.some((q) => q.cards.includes(c)));
   const runs = takeRuns(rest, true);
@@ -584,6 +615,12 @@ const shortName = (c) => {
 // Saves chop cards for later and recommends firing them only at the right moment:
 // on a 2, on an enemy chop, when an opponent is about to go out, or when it lets you finish.
 export function hintChoose(st, p) {
+  const h = hintChooseBase(st, p);
+  if (h.cards || !mustPlay(st, p)) return h;
+  const cards = cheapestBeat(st, p);
+  return { cards, msg: `No Mercy — you must play: ${comboName(classify(cards))}` };
+}
+function hintChooseBase(st, p) {
   useRules(st);
   const hand = st.players[p].hand;
   const cur = st.current ? st.current.combo : null;
@@ -725,9 +762,9 @@ export function applyMove(st, p, cards) {
       s.finish.push(p);
       P[p].place = s.finish.length;
       s.notice = `${P[p].name} finished ${ordinal(P[p].place)}!`;
-      if (s.rules && s.rules.variant === "sudden") {
+      if (s.rules && firstOutEnds(s.rules.variant)) {
         suddenEnd(s, p);
-        s.notice = `${P[p].name} is out first — Sudden Death!`;
+        s.notice = s.rules.variant === "count" ? `${P[p].name} is out — count the cards!` : `${P[p].name} is out first — Sudden Death!`;
         return s;
       }
     }
@@ -781,7 +818,7 @@ function fastStep(s, p, cards) {
     s.current = { combo, by: p }; s.leader = p; s.mustInclude = null;
     if (!P[p].hand.length) {
       P[p].finished = true; s.finish.push(p); P[p].place = s.finish.length;
-      if (s.rules && s.rules.variant === "sudden") return void suddenEnd(s, p);
+      if (s.rules && firstOutEnds(s.rules.variant)) return void suddenEnd(s, p);
     }
   }
   let left = 0, last = -1;
@@ -820,7 +857,7 @@ export function createSearch(st, me) {
   for (const c of cands) { const k = moveKey(c); if (!uniq.has(k)) uniq.set(k, c); }
   if (heuristic.cards) { const hc = classify(heuristic.cards); uniq.set(moveKey(hc), hc); }
   let options = [...uniq.values()].map((c) => ({ combo: c, cards: c.cards }));
-  if (cur) options.push({ combo: null, cards: null });
+  if (cur && !(RULES.variant === "nomercy" && options.length)) options.push({ combo: null, cards: null });
   // prune very wide lead choices: keep the most promising by quick plan score
   if (options.length > 14) {
     const score = (o) => (o.combo ? decompose(hand.filter((x) => !o.cards.includes(x))).score + rankOf(o.combo.top) / 26 : 99);
@@ -1048,6 +1085,7 @@ function publicState(g, gid, tl, bi) {
     ps: g.players.map((q) => ({ nm: q.name, av: q.avatar, k: q.hand.length, f: q.finished ? 1 : 0, pl: q.place, pa: q.passed ? 1 : 0, h: q.human ? 1 : 0, cid: q.cid || null, d: q.diff || null })),
     pile: g.pile.map((e) => [e.key, e.by, e.rot, e.cards]), last: g.last, nt: g.notice, ch: g.chop, fin: g.finish,
     pl: g.played || [], ins: g.instant, rules: g.rules, tl, bi,
+    oh: g.rules && g.rules.variant === "open" ? g.players.map((q) => q.hand) : undefined,
   };
 }
 const okCard = (c) => Number.isInteger(c) && c >= 0 && c < 52;
@@ -1058,7 +1096,9 @@ function viewFromPublic(gs, seat, hand) {
     players: ps.map((q, i) => ({
       name: cleanName(q.nm, "Player " + (i + 1)), avatar: EMOTES.includes(q.av) || FRIEND_AVATARS.includes(q.av) || AVATARS.includes(q.av) || q.av === "😀" ? q.av : "🙂",
       human: !!q.h, diff: DIFFS[q.d] ? q.d : null, cid: q.cid || null,
-      hand: i === seat ? sortCards(hand) : Array.from({ length: Math.max(0, Math.min(13, q.k | 0)) }, (_, j) => -1 - j),
+      hand: i === seat ? sortCards(hand)
+        : gs.oh && Array.isArray(gs.oh[i]) && gs.oh[i].every(okCard) && gs.oh[i].length === (q.k | 0) ? sortCards(gs.oh[i])
+        : Array.from({ length: Math.max(0, Math.min(13, q.k | 0)) }, (_, j) => -1 - j),
       finished: !!q.f, passed: !!q.pa, place: q.pl | 0,
     })),
     turn: gs.t | 0, current: gs.cur && Array.isArray(gs.cur.c) && gs.cur.c.every(okCard) ? { combo: classify(gs.cur.c), by: gs.cur.b | 0 } : null,
@@ -1208,8 +1248,13 @@ const CSS = `
 .play{position:absolute;left:50%;top:46%;display:flex;transition:transform .25s,opacity .25s}
 .play.pop{animation:pop .3s ease-out}
 .by{position:absolute;left:50%;bottom:-20px;transform:translateX(-50%);font-family:var(--fs);font-style:var(--fss);font-size:14px;color:var(--accent2);white-space:nowrap;opacity:.9}
-.status{position:absolute;bottom:4px;left:0;right:0;text-align:center;font-family:var(--fd);font-size:14px;font-weight:700;letter-spacing:1px;color:var(--accent2);text-shadow:var(--st-sh);padding:0 10px}
-.notice{position:absolute;top:2px;left:0;right:0;text-align:center;font-family:var(--fs);font-style:var(--fss);font-size:15px;color:var(--notice);font-weight:600}
+.status{position:absolute;bottom:2px;left:50%;transform:translateX(-50%);max-width:94%;box-sizing:border-box;background:rgba(0,0,0,.4);border-radius:12px;z-index:30;text-align:center;font-family:var(--fd);font-size:14px;font-weight:700;letter-spacing:1px;color:var(--accent2);text-shadow:var(--st-sh);padding:3px 12px;width:max-content}
+.notice{position:absolute;top:0;left:50%;transform:translateX(-50%);max-width:92%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:center;font-family:var(--fs);font-style:var(--fss);font-size:14px;color:var(--notice);font-weight:600;background:rgba(0,0,0,.45);padding:2px 12px;border-radius:12px;z-index:30;box-sizing:border-box}
+.notice:empty,.status:empty{display:none}
+.openhand{display:flex;flex-wrap:wrap;justify-content:center;gap:1px;max-width:112px;margin-top:3px}
+.openhand span{background:#fbf8f0;color:#111;border-radius:3px;font:800 9px/1 var(--fb);padding:2px 2px 1px;min-width:11px;text-align:center;box-shadow:0 1px 1px rgba(0,0,0,.4)}
+.openhand span i{font-style:normal;display:block;font-size:8px}.openhand span.r{color:#c81e1e}
+.btn.nudge{animation:nudge 1.2s ease-in-out infinite}@keyframes nudge{50%{box-shadow:0 0 0 2px var(--accent2),0 0 18px var(--glow2)}}
 .actions{display:flex;gap:8px;padding:6px 12px 4px;align-items:stretch}
 .actions .btn{flex:1;padding:11px 6px}
 .selinfo{text-align:center;font-size:12.5px;font-weight:700;min-height:18px;line-height:1.3;margin-top:3px;padding:0 10px}
@@ -1248,6 +1293,20 @@ const CSS = `
 .rcell:active{transform:scale(.96)}.rcell.out{background:#0f5132;font-size:12px}.rcell.out.red{background:#c0392b;color:#ff9a8f}.rcell.out.black{background:#15171c;color:#9aa3ad}
 .rcell.hot{box-shadow:0 0 0 2px #f5e6b8,0 0 14px rgba(245,230,184,.7);z-index:1}
 .rchip{position:absolute;right:-3px;top:-5px;min-width:22px;height:18px;line-height:18px;background:radial-gradient(circle,#fff3c4,#e3b84f);color:#111;border-radius:9px;font-size:9px;padding:0 4px;font-weight:900;box-shadow:0 1px 3px rgba(0,0,0,.6),0 0 0 1px #8a6424;white-space:nowrap;z-index:2;animation:opop .25s both}
+.betrow{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;align-items:center;margin:0 -18px;padding:2px 18px;-webkit-overflow-scrolling:touch}.betrow::-webkit-scrollbar{display:none}
+.betrow .chip{flex:none;min-width:0;padding:9px 12px;white-space:nowrap}.betlbl{flex:none;font:800 11px var(--fb);letter-spacing:1.5px;text-transform:uppercase;color:var(--mute);margin-right:2px}
+.betinfo{font-size:12px;color:var(--mute);margin-top:6px}.betinfo b{color:var(--ink)}
+.gamefoot{position:sticky;bottom:0;z-index:20;margin:10px -18px 0;padding:10px 18px 16px;background:linear-gradient(180deg,transparent,var(--top) 28%)}
+.gamefoot+.muted,.gamefoot+.panel{margin-top:16px!important}
+.bjacts{display:grid;grid-template-columns:1fr 1fr 1fr 1fr;gap:6px}.bjacts .btn{padding:13px 2px;font-size:14px}
+.betsum{display:flex;flex-wrap:wrap;gap:5px;justify-content:center;margin:-4px 0 4px}.betsum span{font-size:11px;background:var(--surf2);border:1px solid var(--line2);border-radius:10px;padding:3px 8px;color:var(--ink2)}.betsum b{color:var(--accent2)}
+.sheet-bg{position:fixed;inset:0;z-index:200;background:rgba(0,0,0,.55);display:flex;align-items:flex-end;justify-content:center;animation:fade .2s}
+.sheet{width:100%;max-width:480px;max-height:calc(100dvh - 16px);overflow-y:auto;box-sizing:border-box;background:var(--surf);border-top:1px solid var(--line);border-radius:18px 18px 0 0;padding:12px 14px 14px;box-shadow:0 -10px 40px rgba(0,0,0,.6);animation:sheetup .28s cubic-bezier(.2,.9,.3,1)}
+@keyframes sheetup{from{transform:translateY(60%);opacity:.4}to{transform:none;opacity:1}}
+.sheet-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px}.sheet-head b{font-family:var(--fd);font-size:16px;display:inline;color:var(--ink);margin-right:8px}.sheet-head .btn.sm{padding:7px 14px}.sheet-head small{font-size:12px;color:var(--mute)}
+.sheet .betrow{margin:0 -14px;padding:2px 14px}.sheet .betinfo{display:none}.sheet .rboard{margin-top:8px;gap:2px}.sheet .rout{gap:2px;margin-top:2px}
+.sheet .rcell{height:clamp(23px,calc((100dvh - 262px) / 16),34px);padding:0 2px;font-size:12px;line-height:1}.sheet .rchip{top:-4px;height:15px;line-height:15px;font-size:8px}
+.sheet-foot{position:sticky;bottom:-14px;margin:8px -14px -14px;padding:8px 14px 12px;background:var(--surf)}
 .ractions{display:grid;grid-template-columns:1fr 1fr 1.4fr;gap:8px;margin-top:12px}.ractions.two{grid-template-columns:1fr 1.6fr;margin-top:0}
 .betchips .chip{padding:10px 4px;min-width:52px}
 .felt-box{background:radial-gradient(ellipse at 50% 30%,#1f7a4f,#0c4029);border-radius:var(--rp);padding:14px;border:1px solid var(--line);box-shadow:inset 0 0 30px rgba(0,0,0,.35)}
@@ -1401,8 +1460,9 @@ function Cash({ v, onClick }) {
   return <span className="cash"><span className="coin" />{Math.abs(v) >= 1e9 ? moneyShort(v) : money(v)}</span>;
 }
 
-function Seat({ p, active, last, showDiff, emote, away }) {
+function Seat({ p, active, last, showDiff, emote, away, open }) {
   const n = p.hand.length;
+  const faceUp = open && !p.finished && n > 0 && p.hand[0] >= 0;
   return (
     <div className={"seat" + (active ? " active" : "")}>
       {emote && <div key={emote.id} className="emote">{emote.e}</div>}
@@ -1414,8 +1474,11 @@ function Seat({ p, active, last, showDiff, emote, away }) {
       ) : (
         <div className={"cnt" + (n <= 2 ? " warn" : "")}><span className="mini" />{n}{n === 1 ? " · LAST" : ""}</div>
       )}
-      {showDiff && p.diff && (
+      {showDiff && p.diff && !faceUp && (
         <div className="tag" style={{ color: DIFFS[p.diff].color }}>{DIFFS[p.diff].label.toUpperCase()}</div>
+      )}
+      {faceUp && (
+        <div className="openhand">{p.hand.map((c) => <span key={c} className={isRed(c) ? "r" : ""}>{RANKS[rankOf(c)]}<i>{SUITS[suitOf(c)]}</i></span>)}</div>
       )}
       <div style={{ height: 20 }}>
         {last && <div className={"bubble" + (last === "Pass" ? " pass" : "")}>{last}</div>}
@@ -1591,7 +1654,8 @@ export default function TienLen() {
     const n = g.players.length;
     if (c.mode === "single") {
       const place = g.players[0].place;
-      const net = netForPlace(place, n, c.stake, c.difficulty, c.variant);
+      const nets = c.variant === "count" ? countNets(g.players, c.stake, c.difficulty) : null;
+      const net = nets ? nets[0] : netForPlace(place, n, c.stake, c.difficulty, c.variant);
       update((s) => {
         const st = { ...s.stats, byDiff: { ...s.stats.byDiff } };
         st.played++;
@@ -1601,9 +1665,9 @@ export default function TienLen() {
         st.byDiff[c.difficulty] = bd;
         if (net > 0) { st.totalWon += net; st.biggestWin = Math.max(st.biggestWin, net); } else st.totalLost += -net;
         const h = { t: Date.now(), mode: "Single", detail: `${n}P · ${DIFFS[c.difficulty].label}${c.variant && c.variant !== "classic" ? " · " + VARIANTS[c.variant].name : ""} · ${ordinal(place)}`, net };
-        return { ...s, money: s.money + c.stake + net, stats: st, history: [h, ...s.history].slice(0, 25) };
+        return { ...s, money: Math.max(0, s.money + c.stake + net), stats: st, history: [h, ...s.history].slice(0, 25) };
       });
-      setResult({ kind: "single", places, place, net, instant: g.instant, n, variant: c.variant });
+      setResult({ kind: "single", places, place, net, instant: g.instant, n, variant: c.variant, nets, left: g.players.map((q) => (q.forfeit ? "forfeit ·" : q.hand.length + " left")) });
       place === 1 ? sfx("win") : net >= 0 ? sfx("coin") : sfx("lose");
     } else if (c.mode === "tournament") {
       const t = saveRef.current.tournament;
@@ -1701,7 +1765,7 @@ export default function TienLen() {
     commit(ns);
     setSel([]);
     setHint(null);
-    if (c.mode === "friends" && !ns.over && ns.turn !== p) setRevealed(false);
+    if (c.mode === "friends" && !ns.over && ns.turn !== p && c.variant !== "open") setRevealed(false);
     if (ns.over) setTimeout(() => settle(ns, c), 700);
   }
 
@@ -1763,8 +1827,8 @@ export default function TienLen() {
     const t = setTimeout(() => {
       const now = gameRef.current;
       if (!now || now.over || now.moveNo !== key || now.turn !== turn) return;
-      const mv = now.current ? null : [now.players[turn].hand[0]];
-      showToast(`⏱ Time's up · ${now.players[turn].name} ${mv ? "led " + cardName(mv[0]) : "passed"}`);
+      const mv = now.current ? (mustPlay(now, turn) ? cheapestBeat(now, turn) : null) : [now.players[turn].hand[0]];
+      showToast(`⏱ Time's up · ${now.players[turn].name} ${mv ? (now.current ? "played " + comboName(classify(mv)) : "led " + cardName(mv[0])) : "passed"}`);
       live.current.handleMove(turn, mv);
     }, total);
     return () => clearTimeout(t);
@@ -1790,7 +1854,7 @@ export default function TienLen() {
     setResult(null);
     setSel([]);
     setHint(null);
-    setRevealed(c.mode !== "friends");
+    setRevealed(c.mode !== "friends" || c.variant === "open");
     setScreen("game");
     if (g.over) setTimeout(() => settle(g, c), 900);
   }
@@ -1972,7 +2036,7 @@ export default function TienLen() {
     const g = gameRef.current;
     if (!g || g.over || g.turn !== seat) return;
     const hand = g.players[seat].hand;
-    if (c === null) { if (g.current) handleMove(seat, null); return; }
+    if (c === null) { if (g.current && !mustPlay(g, seat)) handleMove(seat, null); return; }
     if (!Array.isArray(c) || !c.length || c.length > 13 || !c.every((x) => hand.includes(x)) || new Set(c).size !== c.length) return;
     useRules(g);
     const combo = classify(c);
@@ -2291,7 +2355,11 @@ export default function TienLen() {
           <StakePicker stake={stake} bank={save.money} onStake={(v) => setSetting("stake", v)} />
           <div className="panel" style={{ marginTop: 18 }}>
             <div className="lbl" style={{ marginTop: 0 }}>Payouts</div>
-            {Array.from({ length: players }, (_, i) => {
+            {S.variant === "count" ? (
+              <div style={{ fontSize: 13, lineHeight: 1.5 }}>
+                Losers pay <b>{money(Math.round(stake / 10))}</b> per card left, and <b>{money(Math.round(stake * 0.3))}</b> for each 2 (max {money(Math.round(stake * 1.5))}). Go out first to collect it all{DIFFS[difficulty].mult !== 1 ? ` ×${DIFFS[difficulty].mult}` : ""}.
+              </div>
+            ) : Array.from({ length: players }, (_, i) => {
               const net = netForPlace(i + 1, players, stake, difficulty, S.variant);
               return (
                 <div key={i} className="row" style={{ justifyContent: "space-between", padding: "4px 0" }}>
@@ -2300,7 +2368,7 @@ export default function TienLen() {
                 </div>
               );
             })}
-            <div className="muted" style={{ fontSize: 12, marginTop: 8 }}>More players & harder AI = bigger wins. Land a chop for a bonus of {money(Math.max(25, stake * 0.5) * (S.variant === "frenzy" ? 2 : 1))}!{S.variant === "sudden" ? " Sudden Death: winner takes all." : ""}</div>
+            <div className="muted" style={{ fontSize: 12, marginTop: 8 }}>More players & harder AI = bigger wins.{S.variant === "pure" ? " No chops in Pure Play." : ` Land a chop for a bonus of ${money(Math.max(25, stake * 0.5) * (S.variant === "frenzy" ? 2 : 1))}!`}{S.variant === "sudden" ? " Sudden Death: winner takes all." : ""}</div>
           </div>
           <div style={{ height: 16 }} />
           <button className="btn gold wide" disabled={!stakeOk} onClick={() => confirmNew(startSingle)}>
@@ -2758,6 +2826,7 @@ export default function TienLen() {
           <p>Extra Hard bots think like the Hint button: before every move they play out hundreds of possible futures and pick the move that wins most often. They play fair and never see your cards. Payouts are ×3.</p>
           <h3>Game modes</h3>
           <p><b>Classic</b> — the standard game. <b>Sudden Death</b> — the first player out wins; everyone else loses. <b>Chop Frenzy</b> — three of a kind counts as a chop too (the lowest chop), and chop bonuses are doubled. <b>Quick Deal</b> — 8 cards each for fast, swingy games. Add a <b>shot clock</b> (20s or 10s): run out of time and you pass — or lead your lowest card.</p>
+          <p><b>Pure Play</b> — no chops at all: a 2 can only be beaten by a higher 2. <b>No Mercy</b> — if you can beat what's on the table, you must play. <b>Card Count</b> — the game ends when the first player goes out; everyone else pays for each card left in their hand, and each 2 left costs triple. <b>Open Hands</b> — every hand is face up, so it's pure skill (no passing the phone in pass &amp; play).</p>
           <h3>Play online</h3>
           <p>Everyone opens this CHOP page on Claude on their own phone. One player taps <b>Host a Table</b> and gets a 4-digit code; friends tap <b>Join</b> and type it in. Empty seats can be filled with bots. Hands are encrypted to each phone. With a buy-in, the pot is split by place (2 players: winner takes all · 3: 70/30 · 4: 60/30/10).</p>
           <h3>Tournaments</h3>
@@ -2781,6 +2850,8 @@ export default function TienLen() {
     const selCombo = sel.length ? classify(sel) : null;
     const mustOk = g.mustInclude == null || !me.hand.includes(g.mustInclude) || sel.includes(g.mustInclude);
     const canPlay = myTurn && selCombo && beats(selCombo, cur) && mustOk;
+    const canBeat = myTurn && cur ? generatePlays(me.hand).some((c) => beats(c, cur)) : true;
+    const forced = myTurn && cur && canBeat && g.rules && g.rules.variant === "nomercy";
     const oppIdx = [];
     for (let k = n - 1; k >= 1; k--) oppIdx.push((viewer + k) % n);
     const hideHand = friends && !revealed;
@@ -2800,7 +2871,7 @@ export default function TienLen() {
     else if (sentAlready && g.turn === viewer) status = "Sending your move…";
     else if (myTurn) {
       if (g.mustInclude != null && me.hand.includes(g.mustInclude)) status = `You start — include ${cardName(g.mustInclude)}`;
-      else status = cur ? `Beat ${comboName(cur)} or pass` : "Your lead — play anything!";
+      else status = !cur ? "Your lead — play anything!" : !canBeat ? `Nothing beats ${comboName(cur)} — pass` : forced ? `No Mercy — you must beat ${comboName(cur)}` : `Beat ${comboName(cur)} or pass`;
       if (friends) status = `${me.name}: ` + status;
     } else status = `${g.players[g.turn].name} is thinking…`;
 
@@ -2850,7 +2921,7 @@ export default function TienLen() {
 
         <div style={{ display: "flex", padding: "6px 6px 0", justifyContent: "center" }}>
           {oppIdx.map((i) => (
-            <Seat key={i} p={g.players[i]} active={!g.over && g.turn === i} last={g.last[i]} showDiff={cfg.mode === "single" || (onlineMode && !g.players[i].human)} emote={emotes[i]} away={g.players[i].cid && away.includes(g.players[i].cid)} />
+            <Seat key={i} p={g.players[i]} active={!g.over && g.turn === i} last={g.last[i]} showDiff={cfg.mode === "single" || (onlineMode && !g.players[i].human)} emote={emotes[i]} away={g.players[i].cid && away.includes(g.players[i].cid)} open={g.rules && g.rules.variant === "open"} />
           ))}
         </div>
 
@@ -2895,7 +2966,7 @@ export default function TienLen() {
         {!me.finished || friends ? (
           <>
             <div className="actions">
-              <button className="btn red" disabled={!myTurn || !cur} onClick={() => handleMove(viewer, null)}>{L.pass}</button>
+              <button className={"btn red" + (myTurn && cur && !canBeat ? " nudge" : "")} disabled={!myTurn || !cur || forced} onClick={() => handleMove(viewer, null)}>{forced ? "Must play" : L.pass}</button>
               {S.hints !== false && <button className="btn ghost" disabled={!myTurn || thinking} onClick={doHint}>{thinking ? "…" : L.hint}</button>}
               <button className="btn green" disabled={!canPlay} onClick={() => handleMove(viewer, sel)}>{L.play}</button>
             </div>
@@ -3053,23 +3124,25 @@ const buzz = (ms = 12) => { try { if (navigator.vibrate) navigator.vibrate(ms); 
 let outcomeId = 0;
 const mkRes = (net, text, bet) => ({ net, text, id: ++outcomeId, big: bet ? net >= bet * 10 : false });
 
-function BetPicker({ bank, min, bet, setBet, disabled }) {
+function BetPicker({ bank, min, bet, setBet, disabled, label = "Bet" }) {
+  const [custom, setCustom] = useState(false);
   const opts = [min, bank * 0.01, bank * 0.05, bank * 0.1, bank * 0.25, bank * 0.5].map((x) => Math.floor(x)).filter((x, i, a) => x >= min && x <= bank && a.indexOf(x) === i);
   const all = Math.floor(bank);
   const low = bet && bet < min, high = bet > bank;
   return (
     <div className="betpick">
-      <div className="chips betchips">
-        {opts.map((v) => <button key={v} disabled={disabled} className={"chip" + (bet === v ? " on" : "")} onClick={() => { setBet(v); buzz(8); }}>{moneyShort(v)}</button>)}
-        {all >= min && <button disabled={disabled} className={"chip allin" + (bet === all ? " on" : "")} onClick={() => { setBet(all); buzz(8); }}>ALL IN</button>}
+      <div className="betrow">
+        <span className="betlbl">{label}</span>
+        {opts.map((v) => <button key={v} disabled={disabled} className={"chip" + (bet === v && !custom ? " on" : "")} onClick={() => { setBet(v); setCustom(false); buzz(8); }}>{moneyShort(v)}</button>)}
+        {all >= min && <button disabled={disabled} className={"chip allin" + (bet === all && !custom ? " on" : "")} onClick={() => { setBet(all); setCustom(false); buzz(8); }}>ALL IN</button>}
+        <button disabled={disabled} className={"chip" + (custom ? " on" : "")} onClick={() => setCustom((x) => !x)}>✎ Other</button>
       </div>
-      <div className="row" style={{ marginTop: 8 }}>
-        <span className="muted" style={{ fontSize: 13, whiteSpace: "nowrap" }}>Bet $</span>
-        <input className="txt" inputMode="numeric" disabled={disabled} value={bet ? String(bet) : ""} placeholder={String(min)}
+      {custom && (
+        <input className="txt" inputMode="numeric" autoFocus disabled={disabled} value={bet ? String(bet) : ""} placeholder={String(min)} style={{ marginTop: 8 }}
           onChange={(e) => setBet(Math.min(MAX_BANK, parseInt(e.target.value.replace(/\D/g, "") || "0", 10)))} />
-      </div>
-      <div className="muted" style={{ fontSize: 11, marginTop: 4, color: low || high ? "var(--neg)" : undefined }}>
-        {low ? `Minimum bet is ${moneyShort(min)}` : high ? "That's more than you have" : `Minimum ${moneyShort(min)}${bet ? ` · betting ${moneyShort(bet)}` : ""}`}
+      )}
+      <div className="betinfo" style={{ color: low || high ? "var(--neg)" : undefined }}>
+        {low ? `Minimum bet is ${moneyShort(min)}` : high ? "That's more than you have" : <>{label} <b>{money(bet || 0)}</b> · min {moneyShort(min)}</>}
       </div>
     </div>
   );
@@ -3123,6 +3196,7 @@ function Roulette({ bank, g, locked, onSettle, onBack, sfx }) {
   const [res, setRes] = useState(null);
   const [win, setWin] = useState(null);
   const [hist, setHist] = useState([]);
+  const [sheet, setSheet] = useState(false);
   const total = Object.values(bets).reduce((a, x) => a + x, 0);
   if (locked && !spinning && !total) return <Locked g={g} onBack={onBack} />;
   const place = (k) => {
@@ -3165,6 +3239,9 @@ function Roulette({ bank, g, locked, onSettle, onBack, sfx }) {
       {children}{bets[k] ? <span className="rchip">{moneyShort(bets[k])}</span> : null}
     </button>
   );
+  const nBets = Object.keys(bets).length;
+  const canRebet = !total && last && Object.values(last).reduce((a, x) => a + x, 0) <= bank;
+  const doSpin = () => { setSheet(false); spin(); };
   return (
     <>
       <div className="wheelwrap">
@@ -3181,32 +3258,49 @@ function Roulette({ bank, g, locked, onSettle, onBack, sfx }) {
         <div className="marker" />
         {win != null && !spinning && <div className="wnum" style={{ background: rlColor(win) }}>{win}</div>}
       </div>
-      <Outcome r={res} hint={spinning ? "No more bets…" : total ? `On the table: ${moneyShort(total)}` : "Pick a chip, tap the board, then spin"} />
       <div className="rhist">{hist.map((n, i) => <span key={hist.length - i} className={i === 0 ? "new" : ""} style={{ background: rlColor(n) }}>{n}</span>)}</div>
-      <div className="lbl">Chip value</div>
-      <BetPicker bank={Math.max(0, bank - total)} min={g.min} bet={chip} setBet={setChip} disabled={spinning} />
-      <div className="lbl">Tap to place bets</div>
-      <div className="rboard">
-        {cell("n0", "0", "zero", { background: rlColor(0) })}
-        {Array.from({ length: 36 }, (_, i) => i + 1).map((n) => cell("n" + n, n, "", { background: rlColor(n) }))}
-        {["c1", "c2", "c3"].map((k) => cell(k, "2:1", "out"))}
-      </div>
-      <div className="rout">
-        {[["d1", "1st 12"], ["d2", "2nd 12"], ["d3", "3rd 12"]].map(([k, t]) => cell(k, t, "out"))}
-      </div>
-      <div className="rout six">
-        {[["low", "1–18"], ["even", "Even"], ["red", "◆"], ["black", "◆"], ["odd", "Odd"], ["high", "19–36"]].map(([k, t]) => cell(k, t, "out" + (k === "red" ? " red" : k === "black" ? " black" : "")))}
-      </div>
-      <div className="ractions">
-        <button className="btn ghost" disabled={spinning || !stack.length} onClick={undo}>Undo</button>
-        <button className="btn ghost" disabled={spinning || (!total && !last)} onClick={() => {
-          if (total) { setBets({}); setStack([]); return; }
-          const need = Object.values(last).reduce((a, x) => a + x, 0);
-          if (need <= bank) { setRes(null); setWin(null); setBets(last); setStack(Object.entries(last)); }
-        }}>{total ? "Clear" : "Rebet"}</button>
-        <button className="btn gold" disabled={!total || spinning} onClick={spin}>{spinning ? "Spinning…" : "Spin"}</button>
+      <Outcome r={res} hint={spinning ? "No more bets…" : total ? `${nBets} bet${nBets > 1 ? "s" : ""} · ${moneyShort(total)} on the table` : "Open the table to place your bets"} />
+      {total > 0 && !spinning && (
+        <div className="betsum">{Object.entries(bets).map(([k, v]) => <span key={k}>{k.startsWith("n") ? k.slice(1) : RL_NAMES[k]} <b>{moneyShort(v)}</b></span>)}</div>
+      )}
+      <div className="gamefoot">
+        <div className="ractions">
+          <button className="btn ghost" disabled={spinning} onClick={() => { setSheet(true); buzz(8); }}>{total ? `Bets · ${nBets}` : "Bets"}</button>
+          <button className="btn ghost" disabled={spinning || (!total && !canRebet)} onClick={() => {
+            if (total) { setBets({}); setStack([]); return; }
+            setRes(null); setWin(null); setBets(last); setStack(Object.entries(last));
+          }}>{total ? "Clear" : "Rebet"}</button>
+          <button className="btn gold" disabled={!total || spinning} onClick={doSpin}>{spinning ? "Spinning…" : "Spin"}</button>
+        </div>
       </div>
       <div className="muted" style={{ fontSize: 12, marginTop: 10 }}>Pays: number 35:1 · dozens & columns 2:1 · red/black, odd/even, 1–18/19–36 1:1.</div>
+      {sheet && (
+        <div className="sheet-bg" onClick={() => setSheet(false)}>
+          <div className="sheet" onClick={(e) => e.stopPropagation()}>
+            <div className="sheet-head">
+              <div><b>Place Your Bets</b><small>{total ? `${moneyShort(total)} on the table` : "Pick a chip, tap the board"}</small></div>
+              <button className="btn ghost sm" onClick={() => setSheet(false)}>Done</button>
+            </div>
+            <BetPicker bank={Math.max(0, bank - total)} min={g.min} bet={chip} setBet={setChip} label="Chip" />
+            <div className="rboard">
+              {cell("n0", "0", "zero", { background: rlColor(0) })}
+              {Array.from({ length: 36 }, (_, i) => i + 1).map((n) => cell("n" + n, n, "", { background: rlColor(n) }))}
+              {["c1", "c2", "c3"].map((k) => cell(k, "2:1", "out"))}
+            </div>
+            <div className="rout">
+              {[["d1", "1st 12"], ["d2", "2nd 12"], ["d3", "3rd 12"]].map(([k, t]) => cell(k, t, "out"))}
+            </div>
+            <div className="rout six">
+              {[["low", "1–18"], ["even", "Even"], ["red", "◆"], ["black", "◆"], ["odd", "Odd"], ["high", "19–36"]].map(([k, t]) => cell(k, t, "out" + (k === "red" ? " red" : k === "black" ? " black" : "")))}
+            </div>
+            <div className="ractions sheet-foot">
+              <button className="btn ghost" disabled={!stack.length} onClick={undo}>Undo</button>
+              <button className="btn ghost" disabled={!total} onClick={() => { setBets({}); setStack([]); }}>Clear</button>
+              <button className="btn gold" disabled={!total} onClick={doSpin}>{total ? `Spin · ${moneyShort(total)}` : "Spin"}</button>
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
 }
@@ -3353,20 +3447,21 @@ function Blackjack({ bank, g, locked, onSettle, onBack, sfx }) {
         {!hands.length && <div className="muted" style={{ textAlign: "center", padding: "34px 0", color: "#d8e9dc" }}>Place your bet and deal.</div>}
       </div>
       <Outcome r={res} hint={phase === "dealer" ? "Dealer plays…" : playing ? (cur ? `Your move · ${bjLabel(cur.cards)}` : "") : "Dealer stands on all 17s"} />
-      {playing ? (
-        <div className="grid2">
-          <button className="btn green" disabled={phase !== "play"} onClick={() => act("hit")}>Hit</button>
-          <button className="btn red" disabled={phase !== "play"} onClick={() => act("stand")}>Stand</button>
-          <button className="btn" disabled={!canDouble} onClick={() => act("double")}>Double</button>
-          <button className="btn purple" disabled={!canSplit} onClick={() => act("split")}>Split</button>
+      {playing || phase === "dealer" ? (
+        <div className="gamefoot">
+          <div className="bjacts">
+            <button className="btn green" disabled={phase !== "play"} onClick={() => act("hit")}>Hit</button>
+            <button className="btn red" disabled={phase !== "play"} onClick={() => act("stand")}>Stand</button>
+            <button className="btn" disabled={!canDouble} onClick={() => act("double")}>Double</button>
+            <button className="btn purple" disabled={!canSplit} onClick={() => act("split")}>Split</button>
+          </div>
         </div>
-      ) : phase === "dealer" ? (
-        <div className="grid2"><button className="btn green" disabled>Hit</button><button className="btn red" disabled>Stand</button></div>
       ) : (
         <>
           <BetPicker bank={bank} min={g.min} bet={bet} setBet={setBet} />
-          <div style={{ height: 12 }} />
-          <button className="btn gold wide" disabled={bet < g.min || bet > bank} onClick={deal}>{res ? "Deal Again" : "Deal"} · {moneyShort(bet)}</button>
+          <div className="gamefoot">
+            <button className="btn gold wide" disabled={bet < g.min || bet > bank} onClick={deal}>{res ? "Deal Again" : "Deal"} · {moneyShort(bet)}</button>
+          </div>
         </>
       )}
       <div className="muted" style={{ fontSize: 12, marginTop: 10 }}>6 decks · dealer stands on all 17s · blackjack pays 3:2 · double on any two cards · split once (split aces get one card).</div>
@@ -3446,11 +3541,10 @@ function Slots({ bank, g, locked, onSettle, onBack, sfx }) {
       </div>
       <Outcome r={res} hint={spinning ? "Good luck…" : auto ? `Auto-spin · ${auto} left` : "Match three on the middle line"} />
       <BetPicker bank={bank} min={g.min} bet={bet} setBet={setBet} disabled={spinning || auto > 0} />
-      <div style={{ height: 12 }} />
-      <div className="ractions two">
+      <div className="gamefoot"><div className="ractions two">
         <button className="btn ghost" disabled={bet < g.min || bet > bank} onClick={() => { if (auto) setAuto(0); else { setAuto(10); if (!spinning) setTimeout(() => spinRef.current(), 0); } }}>{auto ? "Stop Auto" : "Auto ×10"}</button>
         <button className="btn gold" disabled={spinning || auto > 0 || bet < g.min || bet > bank} onClick={spin}>{spinning ? "Spinning…" : `Spin · ${moneyShort(bet)}`}</button>
-      </div>
+      </div></div>
       <div className="panel" style={{ marginTop: 12, fontSize: 13 }}>
         <div className="lbl" style={{ marginTop: 0 }}>Paytable · middle line</div>
         <div className="paytable">
@@ -3514,19 +3608,20 @@ function HiLo({ bank, g, locked, onSettle, onBack, sfx }) {
       </div>
       <Outcome r={res} hint={note || (live ? "Higher or lower than this card?" : "Set a stake and draw")} />
       {live ? (
-        <>
+        <div className="gamefoot">
           <div className="grid2">
             <button className="btn green hlbtn" disabled={!hiN} onClick={() => guess(true)}>Higher<small>{hiN ? `${pct(hiN)}% · ×${f(hiN).toFixed(2)}` : "can't go higher"}</small></button>
             <button className="btn red hlbtn" disabled={!loN} onClick={() => guess(false)}>Lower<small>{loN ? `${pct(loN)}% · ×${f(loN).toFixed(2)}` : "can't go lower"}</small></button>
           </div>
-          <div style={{ height: 10 }} />
+          <div style={{ height: 8 }} />
           <button className="btn gold wide" disabled={!streak} onClick={cashOut}>{streak ? `Cash Out · ${moneyShort(Math.floor(stake * mult))}` : "Win one guess to cash out"}</button>
-        </>
+        </div>
       ) : (
         <>
           <BetPicker bank={bank} min={g.min} bet={bet} setBet={setBet} />
-          <div style={{ height: 12 }} />
-          <button className="btn gold wide" disabled={bet < g.min || bet > bank} onClick={start}>Draw · {moneyShort(bet)}</button>
+          <div className="gamefoot">
+            <button className="btn gold wide" disabled={bet < g.min || bet > bank} onClick={start}>Draw · {moneyShort(bet)}</button>
+          </div>
         </>
       )}
       <div className="muted" style={{ fontSize: 12, marginTop: 10 }}>Same rank is a push. Each correct guess multiplies your stake; one wrong guess loses it.</div>
@@ -3602,19 +3697,20 @@ function Baccarat({ bank, g, locked, onSettle, onBack, sfx }) {
         })}
       </div>
       <Outcome r={res} hint={dealing ? "Dealing…" : "Closest to 9 wins"} />
-      <div className="road" style={{ gridTemplateColumns: `repeat(${cols}, 14px)` }}>
-        {Array.from({ length: cols * 6 }, (_, i) => { const x = road[i]; return <span key={i} className={x ? "r" + x : ""}>{x || ""}</span>; })}
-      </div>
-      <div className="lbl">Bet on</div>
       <div className="chips bacbets">
         {[["player", "Player", "1:1"], ["banker", "Banker", "0.95:1"], ["tie", "Tie", "8:1"]].map(([k, t, p]) => (
           <button key={k} disabled={dealing} className={"chip " + k + (side === k ? " on" : "")} onClick={() => { setSide(k); buzz(8); }}>{t}<small>{p}</small></button>
         ))}
       </div>
-      <div style={{ height: 8 }} />
+      <div style={{ height: 10 }} />
       <BetPicker bank={bank} min={g.min} bet={bet} setBet={setBet} disabled={dealing} />
-      <div style={{ height: 12 }} />
-      <button className="btn gold wide" disabled={dealing || bet < g.min || bet > bank} onClick={deal}>{dealing ? "Dealing…" : `Deal · ${moneyShort(bet)} on ${side === "player" ? "Player" : side === "banker" ? "Banker" : "Tie"}`}</button>
+      <div className="gamefoot">
+        <button className="btn gold wide" disabled={dealing || bet < g.min || bet > bank} onClick={deal}>{dealing ? "Dealing…" : `Deal · ${moneyShort(bet)} on ${side === "player" ? "Player" : side === "banker" ? "Banker" : "Tie"}`}</button>
+      </div>
+      <div className="lbl">Scoreboard</div>
+      <div className="road" style={{ gridTemplateColumns: `repeat(${cols}, 12px)` }}>
+        {Array.from({ length: cols * 6 }, (_, i) => { const x = road[i]; return <span key={i} className={x ? "r" + x : ""} />; })}
+      </div>
       <div className="muted" style={{ fontSize: 12, marginTop: 10 }}>Closest to 9 wins. Banker wins pay 0.95:1. Player and Banker bets push on a tie.</div>
     </>
   );
@@ -3666,7 +3762,7 @@ function ResultView({ result: r, save, cfg, onAgain, onMenu, onRide, onLobby }) 
   const canAgain = r.kind === "online" ? host && save.money >= (r.buyIn || 0) : r.kind !== "single" || (cfg && save.money >= cfg.stake);
   // losers: last place, plus 3rd place at a 4-player table (the places that lose money)
   const nP = r.places.length;
-  const losers = r.places.filter((p) => (r.variant === "sudden" ? p.place > 1 : p.place === nP || (nP === 4 && p.place === 3))).sort((a, b) => b.place - a.place);
+  const losers = r.places.filter((p) => (firstOutEnds(r.variant) ? p.place > 1 : p.place === nP || (nP === 4 && p.place === 3))).sort((a, b) => b.place - a.place);
   const loserNames = losers.map((p) => p.name);
   const loserText = loserNames.length > 1 ? loserNames.slice(0, -1).join(", ") + " & " + loserNames[loserNames.length - 1] : loserNames[0];
   return (
@@ -3690,7 +3786,7 @@ function ResultView({ result: r, save, cfg, onAgain, onMenu, onRide, onLobby }) 
                 <td style={{ width: 34 }} className="pl">{medal(p.place)}</td>
                 <td>{theme.emoji ? p.avatar + " " : ""}{p.name}</td>
                 {r.kind === "single" && cfg && (
-                  <td style={{ textAlign: "right" }}>{(() => { const v = netForPlace(p.place, r.n, cfg.stake, cfg.difficulty, r.variant); return (v > 0 ? "+" : "") + money(v); })()}</td>
+                  <td style={{ textAlign: "right" }}>{r.nets && p.place > 1 ? <span className="muted" style={{ fontSize: 11, marginRight: 6 }}>{r.left[p.idx]}</span> : null}{(() => { const v = r.nets ? r.nets[p.idx] : netForPlace(p.place, r.n, cfg.stake, cfg.difficulty, r.variant); return (v > 0 ? "+" : "") + money(v); })()}</td>
                 )}
                 {r.kind === "online" && r.buyIn > 0 && (
                   <td style={{ textAlign: "right" }}>{money(Math.round(r.buyIn * r.n * ONLINE_SPLIT[r.n][p.place - 1]))}</td>
