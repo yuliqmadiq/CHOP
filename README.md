@@ -6,6 +6,7 @@ A Tiến Lên (Thirteen) card game for your phone.
 
 - Single player against Easy, Medium, Hard or Extra Hard computer players, with 2–4 players at the table
 - Tournament cups, a money system with stakes up to $1,000,000, and saves on your device
+- Other Games: Roulette, Blackjack, Lucky Slots, Higher or Lower and Baccarat, each unlocked by your bankroll
 - Pass-and-play on one phone, or **online**: one phone hosts and gets a 4-digit code, and friends join from their own phones with no account needed
 - Game modes: Classic, Sudden Death, Chop Frenzy, Quick Deal, plus an optional shot clock
 - A look-ahead Hint button and seven table styles
